@@ -84,7 +84,7 @@ export default function RegisterPage() {
                 autoComplete="name"
                 value={form.name}
                 onChange={handleChange}
-                placeholder="Jay Prajapati"
+                placeholder="e.g. Aarav Sharma"
                 maxLength={50}
                 className="w-full px-4 py-2.5 text-sm border border-gray-200 rounded-lg outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition placeholder-gray-400"
               />
