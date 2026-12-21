@@ -106,8 +106,8 @@ HTTP Request
 - **Catalog Management:** Create, edit, and delete products with drag-and-drop Cloudinary image upload (Multer memory storage, 5MB limit, strict MIME whitelist).
 - **Automated Asset Cleanup:** Deleting a product or replacing an image automatically calls Cloudinary's destruction API to remove orphaned assets.
 - **Order Pipeline:** Visual order counters with status transition controls (`Processing` ➔ `Shipped` ➔ `Delivered` / `Cancelled`). Cancelling an order automatically restores inventory.
-- **User Directory:** Paginated user administration with role badges and protection against administrator self-deletion or last-admin lockout.
-- **Sticky Viewport Layout:** Viewport-constrained sidebar (`h-screen max-h-screen md:sticky md:top-0`) with global breadcrumbs and "Back to Store" navigation bar.
+- **User Directory:** Paginated, searchable user administration with role badges, role filtering, and protection against administrator self-deletion or last-admin lockout.
+- **Isolated Admin Portal & Subdomain Routing:** Customer storefront (`Navbar` and `Footer`) contains zero admin links. Administrators sign in via a dedicated dark-themed login portal (`AdminLoginPage` at `/admin/login` or `admin.<domain>/login`) that rejects non-admin accounts (`403 Forbidden`), features mobile-friendly table-to-card layouts, and provides a `"Visit Storefront ↗"` link opening in a new tab as an isolated guest visitor (`?preview=guest`).
 
 ### 7. Google Gemini AI Shopping Assistant (RAG-lite)
 - **Floating Interactive Assistant:** Accessible across all storefront routes via a floating launcher button (`fixed bottom-6 right-6`) with mobile-responsive bottom-anchored drawer, backdrop dismiss, and persistent suggestion chips.
@@ -144,16 +144,17 @@ ShopEase/
 ├── client/                     # Vite + React Frontend
 │   ├── public/                 # Static assets
 │   ├── src/
-│   │   ├── api/                # Axios API services (auth, product, order, payment)
+│   │   ├── api/                # Axios API services (auth, product, order, payment, upload, admin, ai)
 │   │   ├── components/
-│   │   │   ├── admin/          # AdminLayout, AdminRoute, Dashboard stats
+│   │   │   ├── admin/          # AdminLayout, Dashboard stats
 │   │   │   ├── common/         # Rating, Loader, Modal, Button
-│   │   │   ├── features/       # ProductCard, OrderSummary, ReviewCard
+│   │   │   ├── features/       # ProductCard, OrderSummary, ReviewCard, account/, ai/
 │   │   │   └── layout/         # Navbar, Footer, MobileDrawer
 │   │   ├── context/            # Global React Contexts (AuthContext, CartContext)
 │   │   ├── hooks/              # Custom hooks (useAuth, useCart)
-│   │   ├── pages/              # Routed pages (Home, Products, Checkout, Orders, Profile, Admin)
+│   │   ├── pages/              # Routed pages (Home, Products, Checkout, Orders, Profile, admin/)
 │   │   ├── routes/             # AppRoutes, PrivateRoute, AdminRoute
+│   │   ├── utils/              # Client helpers (subdomain.js, loadRazorpay.js)
 │   │   ├── index.css           # Tailwind custom tokens & selection styling
 │   │   └── main.jsx            # React root mount
 │   ├── vercel.json             # Vercel SPA rewrite configuration
@@ -166,11 +167,12 @@ ShopEase/
 │   │   ├── controllers/        # Thin HTTP request/response handlers
 │   │   ├── middleware/         # Auth (protect/authorize), helmet, sanitize, rateLimiters
 │   │   ├── models/             # Mongoose schemas (User, Product, Order)
-│   │   ├── routes/             # Express route declarations
+│   │   ├── routes/             # Express route declarations (auth, product, order, payment, upload, admin, user, ai)
 │   │   ├── services/           # Core business logic & database queries
 │   │   ├── utils/              # ApiError, ApiResponse, tokens, cookies, sendEmail
 │   │   ├── app.js              # Express app initialization & middleware stack
 │   │   └── server.js           # Server entry point & startup listener
+│   ├── tests/                  # Automated unit & security tests (admin-filters.test.js, ai-security.test.js)
 │   └── package.json
 │
 ├── docs/                       # Comprehensive Architecture & Roadmap documentation
@@ -192,6 +194,8 @@ All API routes are prefixed with `/api`.
 | `POST` | `/auth/logout` | Public | Invalidate refresh token & clear cookies |
 | `GET` | `/auth/me` | Authenticated | Fetch current logged-in user details |
 | `PUT` | `/auth/profile` | Authenticated | Update display name, email, or password |
+| `GET` | `/auth/address` | Authenticated | Fetch user's saved delivery address |
+| `PUT` | `/auth/address` | Authenticated | Validate and persist saved delivery address & phone |
 | `POST` | `/auth/forgot-password` | Public (Throttled) | Request password reset token via email |
 | `POST` | `/auth/reset-password/:token` | Public (Throttled) | Reset password with token & revoke active sessions |
 
@@ -200,6 +204,7 @@ All API routes are prefixed with `/api`.
 |---|---|---|---|
 | `GET` | `/products` | Public | Paginated, filtered, and sorted catalog |
 | `GET` | `/products/categories` | Public | Distinct product category list |
+| `GET` | `/products/bestsellers` | Public | Fetch top bestselling products |
 | `GET` | `/products/:id` | Public | Detailed product document by ID |
 | `POST` | `/products` | Admin | Create product |
 | `PUT` | `/products/:id` | Admin | Update product details |
@@ -264,6 +269,9 @@ PORT=8000
 MONGODB_URI=mongodb://127.0.0.1:27017/shopease
 NODE_ENV=development
 CLIENT_URL=http://localhost:5173
+ADMIN_CLIENT_URL=http://admin.localhost:5173
+# Optional: Set COOKIE_DOMAIN (e.g. '.shopease.com') only with a custom domain + subdomain; leave blank on localhost / Render free tier
+COOKIE_DOMAIN=
 JWT_ACCESS_SECRET=your_super_secret_access_key_min_32_chars
 JWT_REFRESH_SECRET=your_super_secret_refresh_key_min_32_chars
 
@@ -321,7 +329,7 @@ To promote an account to Admin:
 1. Register a new user at `http://localhost:5173/register`.
 2. Open your MongoDB GUI (MongoDB Compass or Atlas Data Explorer).
 3. Find the user record in the `users` collection and update `"role": "admin"`.
-4. Log out and log back in. The **Admin** portal link will appear in the navigation bar.
+4. Navigate directly to the isolated Admin Portal at `http://localhost:5173/admin` (or `http://localhost:8000/admin` / `https://admin.yourdomain.com`) and sign in with your promoted admin credentials. *(Note: Customer navbar and footer intentionally contain zero admin links.)*
 
 ---
 
@@ -343,10 +351,13 @@ Both frontend and backend are hosted within a single Render Web Service, elevati
 5. **Environment Variables:**
    - `NODE_ENV=production`
    - `CLIENT_URL=https://<your-render-service>.onrender.com`
+   - `ADMIN_CLIENT_URL` *(Optional — set only if using a custom `admin.` subdomain)*
+   - `COOKIE_DOMAIN` *(Leave **blank** on `*.onrender.com` free tier; set `.yourdomain.com` only for custom domain + subdomain setups)*
    - `MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`
    - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
    - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`
    - `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`
+   - `GEMINI_API_KEY` *(for AI Shopping Assistant)*
 6. *Architecture:* Express serves static assets from `client/dist` and handles SPA client-side routing via `app.get("/{*splat}")`, while the client automatically targets relative `/api`.
 
 ### Option B: Split Deployment (Backend on Render, Frontend on Vercel)
@@ -378,8 +389,15 @@ Both frontend and backend are hosted within a single Render Web Service, elevati
 | **Post-v1.0** | Same-Origin Unified Deployment (Express + React SPA) | `feature/render-same-origin-deploy` | ✅ Completed |
 | **Post-v1.0** | Razorpay COOP Popups & Brevo HTTPS Email Delivery | `fix/razorpay-coop-and-email` | ✅ Completed |
 | **Post-v1.0** | Saved Address, Phone Verification & Mongoose Modernization | `feature/saved-address-and-phone` | ✅ Completed |
+| **Post-v1.0** | Grounded Gemini AI Shopping Assistant | `feature/ai-shopping-assistant` | ✅ Completed |
+| **Commercial UI** | Checkout Stepper Wizard & 2-Column Mobile Filters (PR #21) | `feature/ui-checkout-stepper` | ✅ Completed |
+| **Commercial UI** | Unified Customer Account Hub (PR #22) | `feature/ui-account` | ✅ Completed |
+| **Commercial API** | Admin Order/User Filters & ReDoS Search Hardening (PR #23) | `feature/admin-filters-api` | ✅ Completed |
+| **Commercial UI** | Admin Workspace Revamp & Mobile Cards (PR #24) | `feature/ui-admin` | ✅ Completed |
+| **QA & Release** | QA Checklist & Escape Key Drawer Fix (PR #25) | `chore/qa-and-release` | ✅ Completed |
+| **Admin Portal** | Dedicated Admin Subdomain, Guest Preview & Clean Storefront (PR #26, #27) | `feature/admin-subdomain` | ✅ Completed |
 
 ---
 
 ## 📄 License
-This project is open-source and licensed under the [ISC License](file:///j:/temp/ShopEase/server/package.json).
+This project is open-source and licensed under the [ISC License](./server/package.json).
